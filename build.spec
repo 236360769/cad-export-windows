@@ -1,7 +1,10 @@
 # -*- mode: python ; coding: utf-8 -*-
 import os
 
-SPEC_DIR = os.path.dirname(os.path.abspath(SPEC_FILE))
+try:
+    SPEC_DIR = SPECPATH  # PyInstaller 注入：spec 文件所在目录
+except NameError:
+    SPEC_DIR = os.getcwd()
 
 datas = [
     (os.path.join(SPEC_DIR, "export_engine.py"), "."),
