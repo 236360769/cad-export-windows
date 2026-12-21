@@ -1,0 +1,99 @@
+name: Build CAD Export Windows EXE
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ main ]
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          architecture: 'x64'
+
+      - name: Install Python deps
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install pyinstaller==6.10.0 ezdxf==1.4.2 pymupdf pillow
+
+      - name: Download Windows CADCraft CLI
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $url = 'https://github.com/storytold/cadcraft/releases/download/v0.22.1/cadcraft-0.22.1-windows-x64-portable.zip'
+          Invoke-WebRequest -Uri $url -OutFile cadcraft-win.zip -TimeoutSec 600
+          Expand-Archive -Path cadcraft-win.zip -DestinationPath cadcraft-extract -Force
+          $cli = Get-ChildItem -Path cadcraft-extract -Recurse -Filter 'cadcraft-cli.exe' | Select-Object -First 1
+          if (-not $cli) { throw 'cadcraft-cli.exe not found in portable zip' }
+          New-Item -ItemType Directory -Force -Path vendor | Out-Null
+          Copy-Item $cli.FullName vendor\cadcraft-cli.exe -Force
+          Write-Host "CADCraft CLI: $($cli.FullName)"
+
+      - name: Download & extract ODA File Converter
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $url = 'https://www.opendesign.com/guestfiles/get?filename=ODAFileConverter_QT6_vc16_amd64dll.msi'
+          Invoke-WebRequest -Uri $url -OutFile oda.msi -TimeoutSec 600
+          New-Item -ItemType Directory -Force -Path oda-extract | Out-Null
+          $msi = (Resolve-Path oda.msi).Path
+          $dst = (Resolve-Path oda-extract).Path
+          Start-Process msiexec.exe -ArgumentList "/a `"$msi`" /qb TARGETDIR=`"$dst`"" -Wait -NoNewWindow
+          $exe = Get-ChildItem -Path oda-extract -Recurse -Filter 'ODAFileConverter.exe' | Select-Object -First 1
+          if (-not $exe) { throw 'ODAFileConverter.exe not found after MSI extract' }
+          $srcDir = $exe.Directory.FullName
+          New-Item -ItemType Directory -Force -Path oda | Out-Null
+          Copy-Item -Path (Join-Path $srcDir '*') -Destination oda -Recurse -Force
+          Write-Host "ODA copied from: $srcDir"
+
+      - name: Build EXE with PyInstaller
+        shell: pwsh
+        run: |
+          python -m PyInstaller build.spec --noconfirm --clean
+
+      - name: Verify build
+        shell: pwsh
+        run: |
+          $exe = Get-Item dist\CAD图纸批量导出.exe
+          Write-Host "EXE size: $([math]::Round($exe.Length/1MB,1)) MB"
+          if ($exe.Length -lt 10MB) { throw 'EXE too small, build likely failed' }
+
+      - name: Package as ZIP
+        shell: pwsh
+        run: |
+          $stage = 'package\CAD图纸批量导出_Windows'
+          New-Item -ItemType Directory -Force -Path $stage | Out-Null
+          Copy-Item dist\CAD图纸批量导出.exe $stage\
+          # 使用说明
+          $readme = @'
+CAD 图纸批量导出 PDF · Windows 版
+=====================================
+用法：
+1. 双击「CAD图纸批量导出.exe」打开界面
+2. 选择 DWG / DXF 图纸（支持多选、选文件夹）
+3. 设置导出方式 / 纸张 / 黑白 / 线宽
+4. 点「开始导出」，PDF 输出到指定目录（默认 ~/CAD导出）
+
+说明：
+- 单文件 EXE，首次运行会在临时目录解压内置引擎，稍等几秒属正常。
+- 已内置 SHX 字体、CADCraft 渲染引擎、ODA File Converter（DWG→DXF）。
+- 如需补字体，把 .shx 放到「用户目录\cad-fonts」即可。
+- 支持 Windows 10 / 11 64 位。
+'@
+          Set-Content -Path (Join-Path $stage '使用说明.txt') -Value $readme -Encoding UTF8
+          Compress-Archive -Path $stage -DestinationPath CAD图纸批量导出_Windows.zip -Force
+          Get-Item CAD图纸批量导出_Windows.zip | ForEach-Object { Write-Host "ZIP: $([math]::Round($_.Length/1MB,1)) MB" }
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: CAD-export-Windows
+          path: CAD图纸批量导出_Windows.zip
+          retention-days: 30
