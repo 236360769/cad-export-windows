@@ -10,3 +10,4 @@ macOS 原版 `~/cad-export-tool` 的 Windows 移植版。基础架构：
 - `.github/workflows/build.yml`：GitHub Actions 在 Windows 上构建并上传 zip
 
 本地构建（需在 Windows 上）：见 workflow 步骤。
+# rebuild 1797840531
