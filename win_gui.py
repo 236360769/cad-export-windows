@@ -2,15 +2,14 @@
 # -*- coding: utf-8 -*-
 """CAD 图纸批量导出 PDF —— Windows 图形界面（tkinter）。
 
-调用同目录的 export_engine.py 引擎，功能与 macOS 版一致：
-DWG/DXF 批量导出、多图框拆分、A0~A4 纸张、黑白/彩色、线宽。
+在进程内加载 export_engine.py 并在后台线程运行（PyInstaller 单文件模式下
+sys.executable 是 EXE 自身，不能靠再启动 EXE 来跑脚本；进程内调用最稳）。
 """
 import os
 import sys
-import subprocess
 import threading
 import queue
-import json
+import importlib.util
 import tkinter as tk
 from tkinter import ttk, filedialog, messagebox
 
@@ -28,8 +27,33 @@ def engine_script():
     return os.path.join(os.path.dirname(os.path.abspath(__file__)), "export_engine.py")
 
 
-def python_exe():
-    return sys.executable
+def load_engine():
+    """从数据文件动态加载导出引擎模块。"""
+    path = engine_script()
+    spec = importlib.util.spec_from_file_location("cad_export_engine", path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+class _QueueWriter:
+    """把引擎 print / emit 的输出送进队列（主线程定时读取）。"""
+
+    def __init__(self, q):
+        self.q = q
+        self._buf = ""
+
+    def write(self, s):
+        if not s:
+            return 0
+        self.q.put(("text", s))
+        return len(s)
+
+    def flush(self):
+        pass
+
+    def isatty(self):
+        return False
 
 
 class App:
@@ -42,6 +66,7 @@ class App:
         self.files = []
         self.running = False
         self.proc = None
+        self.engine = None
         self.q = queue.Queue()
 
         self.mode = tk.StringVar(value="batch")
@@ -59,13 +84,11 @@ class App:
         r = ttk.Frame(self.root, padding=12)
         r.pack(fill=tk.BOTH, expand=True)
 
-        # 标题
         head = ttk.Frame(r)
         head.pack(fill=tk.X, pady=(0, 10))
         ttk.Label(head, text="CAD 图纸批量导出 PDF", font=("Microsoft YaHei", 15, "bold")).pack(anchor=tk.W)
         ttk.Label(head, text="把 DWG / DXF 图纸批量导出为 PDF · 本机运行", foreground="#666").pack(anchor=tk.W)
 
-        # 文件区
         fbox = ttk.LabelFrame(r, text=" 图纸文件 ", padding=8)
         fbox.pack(fill=tk.BOTH, pady=(0, 8))
         self.listbox = tk.Listbox(fbox, height=6, selectmode=tk.EXTENDED, font=("Consolas", 10))
@@ -80,7 +103,6 @@ class App:
         ttk.Button(fbtn, text="选择文件夹…", command=self.add_folder, width=12).pack(pady=2)
         ttk.Button(fbtn, text="清空", command=self.clear_files, width=12).pack(pady=2)
 
-        # 选项区
         obox = ttk.LabelFrame(r, text=" 导出选项 ", padding=8)
         obox.pack(fill=tk.X, pady=(0, 8))
 
@@ -107,7 +129,6 @@ class App:
         ttk.Entry(row3, textvariable=self.outdir).pack(side=tk.LEFT, fill=tk.X, expand=True)
         ttk.Button(row3, text="浏览…", command=self.choose_outdir, width=8).pack(side=tk.LEFT, padx=(4, 0))
 
-        # 操作区
         abar = ttk.Frame(r); abar.pack(fill=tk.X, pady=(0, 8))
         self.start_btn = ttk.Button(abar, text="开始导出", command=self.start)
         self.start_btn.pack(side=tk.LEFT)
@@ -119,7 +140,6 @@ class App:
         self.status = ttk.Label(abar, text="就绪")
         self.status.pack(side=tk.RIGHT, padx=(0, 10))
 
-        # 日志区
         lbox = ttk.LabelFrame(r, text=" 日志 ", padding=6)
         lbox.pack(fill=tk.BOTH, expand=True)
         self.log = tk.Text(lbox, height=10, font=("Consolas", 9), wrap=tk.NONE)
@@ -131,7 +151,7 @@ class App:
     # ---------- actions ----------
     def add_files(self):
         paths = filedialog.askopenfilenames(
-            title="选择图纸", filetypes=[("CAD 图纸", "*.dwg *.DXF *.dwg *.dxf"),
+            title="选择图纸", filetypes=[("CAD 图纸", "*.dwg *.dxf *.DWG *.DXF"),
                                        ("DWG", "*.dwg"), ("DXF", "*.dxf"), ("所有文件", "*.*")])
         for p in paths:
             if p not in self.files:
@@ -183,18 +203,18 @@ class App:
             return
         os.makedirs(self.outdir.get(), exist_ok=True)
 
-        args = [python_exe(), engine_script(), "--mode", self.mode.get(),
+        argv = ["--mode", self.mode.get(),
                 "--outdir", self.outdir.get(), "--lineweight", self.lineweight.get()]
         if self.mono.get():
-            args.append("--mono")
+            argv.append("--mono")
         ori = self.orientation.get()
         if ori == "横向":
-            args.append("--landscape")
+            argv.append("--landscape")
         elif ori == "纵向":
-            args.append("--portrait")
+            argv.append("--portrait")
         if self.paper.get() != "自动":
-            args += ["--paper", self.paper.get()]
-        args += self.files
+            argv += ["--paper", self.paper.get()]
+        argv += self.files
 
         self.log.delete("1.0", tk.END)
         self._log("开始导出…\n")
@@ -202,34 +222,47 @@ class App:
         self.start_btn.config(state=tk.DISABLED)
         self.cancel_btn.config(state=tk.NORMAL)
         self.progress["value"] = 0
+        self.progress["maximum"] = max(len(self.files), 1)
         self.status.config(text="导出中…")
 
-        try:
-            self.proc = subprocess.Popen(
-                args, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                text=True, encoding="utf-8", errors="replace", bufsize=1,
-                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-        except Exception as e:
-            self._log("启动失败: %s\n" % e)
-            self._done()
-            return
-        threading.Thread(target=self._reader, daemon=True).start()
+        threading.Thread(target=self._run_engine, args=(argv,), daemon=True).start()
 
-    def _reader(self):
-        for line in self.proc.stdout:
-            self.q.put(("line", line))
-        self.q.put(("done", self.proc.wait()))
+    def _run_engine(self, argv):
+        """后台线程：进程内运行引擎，标准输出重定向到队列。"""
+        old_stdout = sys.stdout
+        old_argv = list(sys.argv)
+        rc = 0
+        try:
+            sys.stdout = _QueueWriter(self.q)
+            sys.argv = ["export_engine.py"] + argv
+            if self.engine is None:
+                self.engine = load_engine()
+            # 重置取消标志
+            if hasattr(self.engine, "_CANCEL"):
+                self.engine._CANCEL[0] = False
+            rc = self.engine.main()
+            if rc is None:
+                rc = 0
+        except SystemExit as e:
+            rc = e.code if isinstance(e.code, int) else 1
+        except Exception as e:
+            self.q.put(("text", "\n错误: %s\n" % e))
+            rc = 1
+        finally:
+            sys.stdout = old_stdout
+            sys.argv = old_argv
+            self.q.put(("done", rc))
 
     def _drain(self):
         try:
             while True:
                 kind, val = self.q.get_nowait()
-                if kind == "line":
+                if kind == "text":
                     self._log(val)
                     if val.startswith("@@PROGRESS"):
                         try:
                             parts = val.strip().split()
-                            cur, total = parts[1].split("/")
+                            cur, total = parts[1].split("|")[:2]
                             self.progress["maximum"] = int(total)
                             self.progress["value"] = int(cur)
                             self.status.config(text="%s/%s" % (cur, total))
@@ -239,7 +272,7 @@ class App:
                     self._done(val)
         except queue.Empty:
             pass
-        if self.running:
+        if self.running or True:
             self.root.after(120, self._drain)
 
     def _log(self, s):
@@ -250,14 +283,17 @@ class App:
         self.running = False
         self.start_btn.config(state=tk.NORMAL)
         self.cancel_btn.config(state=tk.DISABLED)
-        self.status.config(text="完成" if code == 0 else "结束（代码 %s）" % code)
+        if code == 0:
+            self.status.config(text="完成")
+        else:
+            self.status.config(text="结束（代码 %s）" % code)
         self.progress["value"] = self.progress["maximum"]
         self._log("\n导出进程结束。\n")
 
     def cancel(self):
-        if self.proc and self.proc.poll() is None:
-            self.proc.terminate()
-            self._log("\n已取消。\n")
+        if self.running and self.engine is not None and hasattr(self.engine, "_CANCEL"):
+            self.engine._CANCEL[0] = True
+            self._log("\n正在取消（当前图纸完成后停止）…\n")
 
 
 def main():

@@ -40,6 +40,9 @@ FALLBACK_FONT = "hzfs.shx"
 # 会把 GUI 日志刷爆（不影响结果）。只留 error 级别。
 logging.getLogger("ezdxf").setLevel(logging.ERROR)
 
+# GUI 取消标志：图形界面把 _CANCEL[0] 置 True，引擎在当前图纸/图框结束后停止。
+_CANCEL = [False]
+
 
 def emit(s):
     print(s, flush=True)
@@ -866,6 +869,9 @@ def main():
     cli = find_cadcraft_cli()
 
     for idx, path in enumerate(files, 1):
+        if _CANCEL[0]:
+            emit("已取消。")
+            break
         stem = os.path.splitext(os.path.basename(path))[0]
         ext = os.path.splitext(path)[1].lower().lstrip(".")
         name = stem if stem_counts[stem.lower()] == 1 else f"{stem}_{ext}"
@@ -911,6 +917,9 @@ def main():
                 tags = sheet_tags(doc, frames)
                 usedtags = set()
                 for i, (fr, title) in enumerate(frames, 1):
+                    if _CANCEL[0]:
+                        emit("已取消。")
+                        break
                     tag = tags[i - 1] if i - 1 < len(tags) else None
                     # 天正图纸标题栏的图名（「一层给排水平面布置图」）比从图纸
                     # 目录正则捞出的管径/窗号（DN50、LC0615）更像文件名。
