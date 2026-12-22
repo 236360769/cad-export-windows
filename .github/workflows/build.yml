@@ -70,14 +70,14 @@ jobs:
         run: |
           $ErrorActionPreference = 'Continue'
           @'
-import ezdxf
-doc = ezdxf.new("R2010")
-doc.styles.new("T", dxfattribs={"font": "simplex.shx", "bigfont": "hztxt.shx"})
-m = doc.modelspace()
-m.add_lwpolyline([(0, 0), (420, 0), (420, 297), (0, 297)], close=True)
-m.add_text("HELLO 给排水平面图 123", dxfattribs={"style": "T", "height": 20, "insert": (30, 200)})
-doc.saveas("smoke.dxf")
-'@ | Set-Content -Path mk_smoke.py -Encoding UTF8
+          import ezdxf
+          doc = ezdxf.new("R2010")
+          doc.styles.new("T", dxfattribs={"font": "simplex.shx", "bigfont": "hztxt.shx"})
+          m = doc.modelspace()
+          m.add_lwpolyline([(0, 0), (420, 0), (420, 297), (0, 297)], close=True)
+          m.add_text("HELLO 给排水平面图 123", dxfattribs={"style": "T", "height": 20, "insert": (30, 200)})
+          doc.saveas("smoke.dxf")
+          '@ | Set-Content -Path mk_smoke.py -Encoding UTF8
           python mk_smoke.py
           $env:CADCRAFT_SHXPATH = (Join-Path (Get-Location) 'fonts')
           .\vendor\cadcraft-cli.exe convert smoke.dxf smoke.dwg
