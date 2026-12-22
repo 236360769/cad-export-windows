@@ -76,25 +76,31 @@ jobs:
           m = doc.modelspace()
           m.add_lwpolyline([(0, 0), (420, 0), (420, 297), (0, 297)], close=True)
           m.add_text("HELLO 给排水平面图 123", dxfattribs={"style": "T", "height": 20, "insert": (30, 200)})
-          doc.saveas("smoke.dxf")
+          doc.saveas("smoke_dxf.dxf")
           '@ | Set-Content -Path mk_smoke.py -Encoding UTF8
           python mk_smoke.py
           $env:CADCRAFT_SHXPATH = (Join-Path (Get-Location) 'fonts')
-          .\vendor\cadcraft-cli.exe convert smoke.dxf smoke.dwg
-          if (Test-Path smoke.dwg) { Write-Host "smoke.dwg size: $((Get-Item smoke.dwg).Length)" } else { Write-Host 'smoke.dwg NOT created' }
+          .\vendor\cadcraft-cli.exe convert smoke_dxf.dxf smoke_dwg.dwg
+          if (Test-Path smoke_dwg.dwg) { Write-Host "smoke_dwg.dwg size: $((Get-Item smoke_dwg.dwg).Length)" } else { Write-Host 'smoke_dwg.dwg NOT created' }
+          Remove-Item -Recurse -Force smoke_out -ErrorAction SilentlyContinue
           New-Item -ItemType Directory -Force -Path smoke_out | Out-Null
           $env:CADEXPORT_LOG = (Join-Path (Get-Location) 'smoke_dxf.log')
-          $p = Start-Process -FilePath 'dist\CAD图纸批量导出.exe' -ArgumentList '--cli','--mode','batch','--paper','A1','--outdir','smoke_out','smoke.dxf' -Wait -PassThru
+          $p = Start-Process -FilePath 'dist\CAD图纸批量导出.exe' -ArgumentList '--cli','--mode','batch','--paper','A1','--outdir','smoke_out','smoke_dxf.dxf' -Wait -PassThru
           Write-Host "DXF run exit=$($p.ExitCode)"
           if (Test-Path smoke_dxf.log) { Get-Content smoke_dxf.log -Encoding UTF8 | Write-Host }
+          $ok1 = (Select-String -Path smoke_dxf.log -Pattern '@@RESULT 1\|0' -Quiet)
+          Write-Host "DXF smoke ok=$ok1"
           $env:CADEXPORT_LOG = (Join-Path (Get-Location) 'smoke_dwg.log')
-          $p2 = Start-Process -FilePath 'dist\CAD图纸批量导出.exe' -ArgumentList '--cli','--mode','batch','--paper','A1','--outdir','smoke_out','smoke.dwg' -Wait -PassThru
+          $p2 = Start-Process -FilePath 'dist\CAD图纸批量导出.exe' -ArgumentList '--cli','--mode','batch','--paper','A1','--outdir','smoke_out','smoke_dwg.dwg' -Wait -PassThru
           Write-Host "DWG run exit=$($p2.ExitCode)"
           if (Test-Path smoke_dwg.log) { Get-Content smoke_dwg.log -Encoding UTF8 | Write-Host }
+          $ok2 = (Select-String -Path smoke_dwg.log -Pattern '@@RESULT 1\|0' -Quiet)
+          Write-Host "DWG smoke ok=$ok2"
           Write-Host '=== smoke_out ==='
           Get-ChildItem smoke_out | ForEach-Object { Write-Host $_.Name $_.Length }
           $pdfs = Get-ChildItem smoke_out -Filter *.pdf -ErrorAction SilentlyContinue
           if (-not $pdfs) { throw 'Smoke test failed: no PDF produced' }
+          if (-not ($ok1 -and $ok2)) { throw 'Smoke test failed: engine reported failure (see logs above)' }
 
       - name: Write readme
         shell: pwsh

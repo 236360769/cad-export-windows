@@ -623,9 +623,18 @@ def apply_paper(out_pdf, paper, orientation, mono, lw_scale=1.0):
     dst.set_metadata(src.metadata)
     if mono:
         mono_blacken(dst)
-    dst.save(out_pdf, garbage=3, deflate=True)
+    # Windows 上不能覆盖仍被 src 打开的文件：PyMuPDF 保存到原路径时会先删旧文件
+    # → Permission denied。先保存到临时文件，关闭 src/dst 后再替换。
+    tmp_out = out_pdf + ".tmp"
+    try:
+        if os.path.exists(tmp_out):
+            os.remove(tmp_out)
+    except OSError:
+        pass
+    dst.save(tmp_out, garbage=3, deflate=True)
     dst.close()
     src.close()
+    os.replace(tmp_out, out_pdf)
     ori = "横向" if (paper and landscape) else ("纵向" if paper else "")
     emit("    → %s%s %.0f×%.0fmm%s%s%s" % (
         (paper.upper() + " ") if paper else "自动页面 ",
