@@ -296,6 +296,78 @@ class App:
             self._log("\n正在取消（当前图纸完成后停止）…\n")
 
 
+def run_cli(argv):
+    """命令行模式（无界面）：--cli 之后的参数交给引擎。
+    日志写到 --log 指定的文件，或环境变量 CADEXPORT_LOG 指定的文件。
+    用于在 CI 上冒烟测试，也方便命令行批处理。"""
+    logpath = None
+    rest = []
+    i = 0
+    while i < len(argv):
+        if argv[i] == "--log" and i + 1 < len(argv):
+            logpath = argv[i + 1]
+            i += 2
+            continue
+        rest.append(argv[i])
+        i += 1
+    if not logpath:
+        logpath = os.environ.get("CADEXPORT_LOG")
+    f = None
+    if logpath:
+        try:
+            f = open(logpath, "w", encoding="utf-8")
+            sys.stdout = f
+            sys.stderr = f
+        except Exception:
+            f = None
+
+    def _log(msg):
+        try:
+            if f:
+                f.write(msg + "\n"); f.flush()
+        except Exception:
+            pass
+
+    _log("res_dir=%s" % res_dir())
+    _log("engine_script=%s" % engine_script())
+    try:
+        _log("files in res_dir: %s" % ", ".join(sorted(os.listdir(res_dir()))[:40]))
+    except Exception:
+        pass
+    sys.argv = ["export_engine.py"] + rest
+    rc = 1
+    try:
+        mod = load_engine()
+        try:
+            _log("cadcraft=%s" % mod.find_cadcraft_cli())
+        except Exception as e:
+            _log("find_cadcraft_cli ERR: %r" % e)
+        try:
+            _log("oda=%s" % mod.find_oda())
+        except Exception as e:
+            _log("find_oda ERR: %r" % e)
+        try:
+            _log("shx=%s" % mod.find_shx_dir())
+        except Exception as e:
+            _log("find_shx_dir ERR: %r" % e)
+        rc = mod.main()
+        if rc is None:
+            rc = 0
+    except SystemExit as e:
+        rc = e.code if isinstance(e.code, int) else 1
+    except Exception:
+        import traceback
+        _log(traceback.format_exc())
+        rc = 1
+    finally:
+        try:
+            if f:
+                f.flush(); f.close()
+        except Exception:
+            pass
+    return rc if isinstance(rc, int) else 0
+
+
 def main():
     root = tk.Tk()
     try:
@@ -307,4 +379,7 @@ def main():
 
 
 if __name__ == "__main__":
+    if "--cli" in sys.argv:
+        _i = sys.argv.index("--cli")
+        sys.exit(run_cli(sys.argv[_i + 1:]))
     main()
